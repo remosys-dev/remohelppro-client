@@ -150,11 +150,33 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   ///   ここを素通りさせる。素通りさせないと、相手側へ**消す指示が飛ぶ**。
   void _onTextControllerChanged() {
     if (_suppressControllerEvents) return;
-    // まだ変換中。確定するまで送らない。
-    if (_textController.value.isComposingRangeValid) return;
+    // まだ日本語の変換中。確定するまで送らない。
+    if (_holdWhileComposing()) return;
     final v = _textController.text;
     if (v == _value) return;
     _handleNonIOSSoftKeyboardInput(v);
+  }
+
+  /// 変換中として送るのを待つべきか。
+  ///
+  /// 🔴🔴 英字が打てなかったのを直す（2026-11-29 社長のご指摘
+  ///   「ok を入れようとしても o は入るけど k は入らない、変に違うのが勝手に入る」）。
+  ///
+  ///   ⚠ 8/14 の直しで「変換中（composing）は送らない」にした。日本語のためには正しい。
+  ///   ⚠ ところが Gboard などは、**英字でも単語の候補を出すために変換中の印を付ける**。
+  ///     ・「o」… 印が付く前に届くことがあり、送られる
+  ///     ・「k」… 「ok」に印が付き、**変換中なので送られない**
+  ///     ・空白や候補を押して印が外れると、キーボードが単語を書き換える（ok→OK など）。
+  ///       差分で「戻す＋入れ直す」が飛ぶので、**打っていない文字が勝手に入る**。
+  ///   ★待つのは、変換中の文字に**英数字・記号以外（かな・漢字など）が入っているときだけ**。
+  ///     英数字だけなら、変換中でもすぐ送る（相手の画面に打った順で出る）。
+  ///   ⚠ ローマ字入力の「k」→「か」は、いったん k が届き、か になった時点で待つ。
+  ///     確定したとき差分で k を消して漢字を入れるので、最後は正しくなる。
+  bool _holdWhileComposing() {
+    final v = _textController.value;
+    if (!v.isComposingRangeValid) return false;
+    final t = v.composing.textInside(v.text);
+    return t.runes.any((r) => r > 0x7E || (r < 0x20 && r != 0x0A));
   }
 
   @override
@@ -314,7 +336,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     //
     //   ⚠ `_value` は変換中に更新しない。更新すると、確定したときの
     //     比較相手が「変換中の文字」になり、差分が狂う。
-    if (_textController.value.isComposingRangeValid) {
+    //   🔴 2026-11-29: 待つのは「かな・漢字などを変換中」のときだけ（_holdWhileComposing）。
+    //     英字にも変換中の印を付けるキーボードで、英字が送られなかったため。
+    if (_holdWhileComposing()) {
       return;
     }
 
