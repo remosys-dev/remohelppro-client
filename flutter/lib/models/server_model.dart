@@ -235,7 +235,13 @@ class ServerModel with ChangeNotifier {
             hideCmWindow();
             // RL onetime fix (build-14): ワンタイム版(kRlSupportShowWindow)は Main 終了後すみやかに
             // CM プロセスも閉じる(約2秒)。通常(フリート)は従来どおり約6秒。フリートは const=false で不変。
-            final _cmCloseThreshold = kRlSupportShowWindow ? 4 : 12; // 2s or 6s
+            // 🔴 まだ一度もつながっていない窓は、すぐには閉じない（2026-11-13 お客様用・2026-12-05 常駐にも）。
+            //   ⚠ 起動直後は、つなぎ手の情報が届く前に一覧が空のまま数え始める。
+            //     閉じると、遅れて届いた接続の受け手がいなくなり、約7秒で切れる（MARS の朝の切断）。
+            //   ★ 接続実績なしは 30 秒（60 回）待つ。実績ありは従来どおり（ワンタイム 2 秒・常駐 6 秒）。
+            final _cmCloseThreshold = !_hasEverConnected
+                ? 60
+                : (kRlSupportShowWindow ? 4 : 12);
             if (_zeroClientLengthCounter == 0) {
               // 🔴 数え始めた瞬間を残す（2026-08-27）。
               //   ⚠ 「消えた」ではなく「**いつ空になったか**」が知りたい。
