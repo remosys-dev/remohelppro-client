@@ -1,0 +1,31 @@
+# 🔴 試験用（開発機向け）相談員アプリ・Windows（2026-12-15「まず直接、だめなら中継」の試験）
+#
+#   本番用（operator-build.yml）と中身は同じソース。違うのは dev_server: true で焼き込む値だけ。
+#   ⚠ 鍵が違うので、これを入れても本番の受付には繋がれない。
+#   ⚠ 試験用の成果物はお客様のダウンロード画面に出さない。
+#
+#   使い方:  git tag dev-operator-1 && git push origin dev-operator-1
+#   ⚠ タグは1本ずつ push する。
+name: dev operator (test build)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'dev-operator-*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-dev-operator:
+    uses: ./.github/workflows/flutter-build.yml
+    secrets: inherit
+    with:
+      upload-artifact: true
+      upload-tag: "dev-operator"
+      support_show_window: false
+      windows_only: true
+      dev_server: true
+      # 対応する本番の版（相談員 1.4.99）
+      app_version: "1.4.99"
