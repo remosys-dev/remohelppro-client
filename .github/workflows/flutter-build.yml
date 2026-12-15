@@ -71,6 +71,38 @@ on:
         #     ファイル単体では何もできない（常駐版のような無人アクセスとは別物）。
         type: boolean
         default: false
+      dev_server:
+        # 🔴 REMOHELP PRO: true のとき「試験用」としてビルドする（2026-10-02 社長のご指示）。
+        #   社長「本番機と衝突しないで同じPCで共存できるようにしてテストできるように」
+        #
+        #   焼き込む値を4つ差し替える（ソースは1本のまま）:
+        #     受付        rd.remohelppro.jp  → dev-rd.remohelppro.jp
+        #     受付の公開鍵  本番の鍵           → 開発機で作った別の鍵
+        #     管理サーバー  svr.remohelppro.jp → dev.remohelppro.jp
+        #     アプリ名     remohelppro…       → remohelppro-dev…
+        #
+        #   ⚠ 鍵が違うので、試験用アプリは**本番の受付に受け付けてもらえない**。
+        #     設定を間違えても本番には物理的に繋がれない。これが一番の守り。
+        #   ⚠ アプリ名が違うので、通信路も保存先も別。同じPCに本番用と並べて入れられる。
+        #   ⚠ 試験用の成果物は**お客様のダウンロード画面に出さない**。
+        type: boolean
+        default: false
+      app_version:
+        # 🔴🔴 版の数字を外から決める（2026-10-07 社長のご指示「本番と同じく合わしてね」）。
+        #
+        #   ⚠ 既定の `1.4.${{ github.run_number }}` は「そのワークフローが何回目に動いたか」。
+        #     ＝ ワークフローごとに別々に数えられるので、⚠ **新しさを表していない**。
+        #       本番  相談員 1.4.99 / 常駐 1.4.93 / お客様用 1.4.129（全部バラバラ）
+        #       試験用 相談員 1.4.1 / 常駐 1.4.7（新しく作ったので数が小さいだけ）
+        #     ⚠ 社長が開発機で「1.4.7」を見ると「本番より古い」と誤解する。
+        #       実際は**同じコミット**から作られていて中身は同じ。
+        #   ★試験用はここに「対応する本番の版」を渡す（例: 1.4.93）。
+        #     末尾の -dev は付けない。付けると Cargo.toml / pubspec.yaml の
+        #     版の形（数字3つ）に合わず、焼き込みの検査で落ちる。
+        #   ⚠ 本番では**渡さない**。渡さなければ今までどおり run_number で動く。
+        type: string
+        required: false
+        default: ''
       onetime_valid_days:
         # REMOHELP PRO: ワンタイム版の有効期限（日数）。support_show_window のときだけ効く。
         #   期限を過ぎたファイルは**起動そのものを断る**（認証コード画面を出さない）。
@@ -129,7 +161,16 @@ env:
   #
   #   github.run_number はワークフローごとに実行のたび必ず増えるので3桁目に入れる。
   #   （3桁目の上限は 65535。現状の運用では到達しない）
-  VERSION: "1.4.${{ github.run_number }}"
+  # 🔴🔴 2026-10-07: 試験用だけ、版を外から決められるようにした（社長のご指示
+  #   「本番が1.4.99なので同じく合わしてね 全て」）。
+  #   ⚠ 既定の run_number は「そのワークフローが何回目に動いたか」で、
+  #     ワークフローごとに別々に数える。＝ **新しさを表していない**。
+  #     本番  相談員1.4.99 / 常駐1.4.93 / お客様用1.4.129（全部バラバラ）
+  #     試験用 新しく作ったので 1.4.1 など小さい数になり、
+  #     ⚠ 開発機で見ると「本番より古い」と誤解される（実際は同じコミット）。
+  #   ★inputs.app_version に「対応する本番の版」を渡す（例: 1.4.93）。
+  #   ⚠ 本番では**渡さない**。渡さなければ今までどおり run_number で動く。
+  VERSION: "${{ inputs.app_version != '' && inputs.app_version || format('1.4.{0}', github.run_number) }}"
   NDK_VERSION: "r28c"
   #signing keys env variable checks
   ANDROID_SIGNING_KEY: "${{ secrets.ANDROID_SIGNING_KEY }}"
@@ -374,7 +415,9 @@ jobs:
       #
       #   ⚠ Mac の相談員版(mac-operator)も同じ。両方を対象にする。
       - name: Operator build flag (sed)
-        if: ${{ inputs.upload-tag == 'operator' || inputs.upload-tag == 'mac-operator' }}
+        # ⚠ 試験用（dev-operator）も通す。contains にしておけば、
+        #   試験用を足すたびに条件を書き足さなくてよい（2026-10-03）。
+        if: ${{ contains(inputs.upload-tag, 'operator') }}
         shell: bash
         run: |
           sed -i 's/pub const IS_OPERATOR_BUILD: bool = false;/pub const IS_OPERATOR_BUILD: bool = true;/' libs/hbb_common/src/config.rs
@@ -407,7 +450,7 @@ jobs:
         run: |
           if [ "${{ inputs.resident }}" = "true" ]; then
             NAME="REMOHELP PRO Agent"
-          elif [ "${{ inputs.upload-tag }}" = "operator" ] || [ "${{ inputs.upload-tag }}" = "mac-operator" ]; then
+          elif case "${{ inputs.upload-tag }}" in *operator*) true;; *) false;; esac; then
             NAME="REMOHELP PRO Operator"
           elif [ "${{ inputs.support_show_window }}" = "true" ]; then
             NAME="REMOHELP PRO Support"
@@ -522,6 +565,38 @@ jobs:
           echo "--- config.rs apply_product_id_bit ---"
           grep -n -A6 'fn apply_product_id_bit' libs/hbb_common/src/config.rs
 
+      # 🔴🔴 試験用（開発機向け）に焼き込み直す（2026-10-02 社長のご指示）。
+      #
+      #   社長「本番機と衝突しないで同じPCで共存できるようにしてテストできるようにしてください」
+      #
+      #   ⚠ なぜ要るか
+      #     アプリの中には**接続先・鍵・管理サーバー・アプリ名が焼き込まれており**、
+      #     すべて本番を指している。開発機で試そうとして入れると、
+      #     ⚠ 本番の受付に登録しに行き、⚠ **本番の常駐PCと接続番号を奪い合う**
+      #       （接続番号は MAC アドレス由来なので実際に重なる）。
+      #     ⚠ さらにアプリ名が同じなので、同じPC内で**通信路も奪い合う**。
+      #
+      #   ★ソースは1本のまま、**焼き込む値だけ**を変える。
+      #     ⚠ 試験用のソースを別に持たない。直しが2回になり、必ずどちらかが古くなる。
+      #     ⚠ すでにある流儀（APP_NAME を sed で変える）に1つ足すだけ。
+      #
+      #   ⚠ このステップは**他の sed が全部終わったあと**に置くこと。
+      #     APP_NAME は製品ごとに先に書き換えられる（-support / -agent）。
+      #     そのあとに -dev を差し込むので、順番が入れ替わると効かない。
+      #
+      #   ⚠ 鍵が違えば、試験用アプリは**本番の受付に受け付けてもらえない**。
+      #     設定を間違えても、本番には物理的に繋がれない。これが一番の守り。
+      # 🔴🔴 2026-10-07: 試験用の焼き込みを**共通部品**に移した（社長のご指示）。
+      #   ⚠ 直す前はこの118行+24行が**このジョブにしか無かった**ため、
+      #     Mac / Android で dev_server: true を渡しても
+      #     ⚠ **何のエラーも出ずに本番向きのアプリができていた**。
+      #   ★中身は1行も変えずに .github/actions/dev-bake へ移し、
+      #     Mac / Android のジョブからも**同じ物**を呼べるようにした。
+      #   ⚠ 本番（dev_server 未指定）では、今までどおり丸ごと飛ばされる。
+      - name: 試験用サーバー向けに焼き込む（dev only）
+        if: ${{ inputs.dev_server }}
+        uses: ./.github/actions/dev-bake
+
       - name: Build rustdesk
         run: |
           # 2026-06-23: ワンタイム・サポート用ポータブル版は窓+自分のID+一時PWを表示 (フリート版は隠したまま)
@@ -541,8 +616,12 @@ jobs:
           #     違っていればビルドを止める（緑のまま古い物を配らない）。
           $want = "REMOHELP PRO Remote Desktop"
           if ("${{ inputs.resident }}" -eq "true") { $want = "REMOHELP PRO Agent" }
-          elseif ("${{ inputs.upload-tag }}" -eq "operator" -or "${{ inputs.upload-tag }}" -eq "mac-operator") { $want = "REMOHELP PRO Operator" }
+          elseif ("${{ inputs.upload-tag }}" -like "*operator*") { $want = "REMOHELP PRO Operator" }
           elseif ("${{ inputs.support_show_window }}" -eq "true") { $want = "REMOHELP PRO Support" }
+          # 🔴🔴 2026-10-03: 試験用は表示名に [試験用] が付く。ここに足さないと
+          #   ⚠ **付いていない物が「期待どおり」として通ってしまう**（実際に通った）。
+          #   ★名前を変える処理を足したら、必ずこの期待値にも足す。
+          if ("${{ inputs.dev_server }}" -eq "true") { $want = "$want [試験用]" }
           $got = (Get-Item ./rustdesk/rustdesk.exe).VersionInfo.FileDescription
           Write-Host "RL: 出来た実行ファイルの表示名 = [$got] / 期待 = [$want]"
           if ($got -ne $want) {
@@ -771,9 +850,47 @@ jobs:
           #   ⚠ 自己展開の中身は上の generate.py で確定済みなので、
           #     ここで戻しても配布物には影響しない。
           #   ⚠ コピーで両方残すと、payload に2本入って容量が倍になる。必ず mv。
-          if [ "$INNER_EXE" != "remohelppro.exe" ]; then
-            mv ./rustdesk/$INNER_EXE ./rustdesk/remohelppro.exe
-            echo "RL: inner exe name restored for MSI step"
+          # 🔴🔴 試験用は MSI の中の名前も変える（2026-10-03 社長のご指示「名前を全て変えて」）。
+          #   ⚠ MSI の UpgradeCode は **app_name から作られる**（res/msi/preprocess.py）。
+          #     ＝ 名前を変えると Windows が**別の製品**として扱う。
+          #     ★そうしないと、本番用が入っているPCに入れたとき
+          #       **本番用を上書き（アップグレード）してしまう**。
+          #   ⚠ インストール先フォルダ・ARPの表示・独自URLも app_name から派生する。
+          MSI_BIN="remohelppro"
+          if [ "${{ inputs.dev_server }}" = "true" ]; then
+            # 🔴🔴 2026-10-06 社長のご指摘「本番と衝突しないようにファイル名を変える」で
+            #   調べて見つけた穴。⚠ ここは **3製品とも `remohelppro-dev` 固定**だった。
+            #   ＝ UpgradeCode が3製品で同じになり、⚠ **試験用どうしが互いを上書きする**。
+            #     本番とは分かれていたが、試験用の遠隔・常駐・相談員が1つしか入らない。
+            #   ★アプリ名をそのまま使う。APP_NAME はこの時点で既に製品ごとに
+            #     `remohelppro-support-dev` / `remohelppro-agent-dev` / `remohelppro-dev`
+            #     に書き換わっている（dev の sed は Build rustdesk の直前＝ここより前）。
+            CFG=libs/hbb_common/src/config.rs
+            MSI_BIN=$(grep -oE 'APP_NAME: RwLock<String> = RwLock::new\("[^"]+"' "$CFG" \
+                      | grep -oE '"[^"]+"' | tr -d '"' | head -1)
+            # ⚠ 読めなかったら止める。空のまま進むと MSI の名前が壊れて
+            #   「作れたのに中身が違う」いちばん気づけない形になる。
+            #
+            # 🔴 **-dev は真ん中に入る**（2026-10-06 実測で確認）。
+            #   試験用の sed は `"remohelppro` を `"remohelppro-dev` に置換するので、
+            #   製品ごとの `-support` / `-agent` は**その後ろに残る**:
+            #     相談員  remohelppro         → remohelppro-dev
+            #     遠隔    remohelppro-support → remohelppro-dev-support
+            #     常駐    remohelppro-agent   → remohelppro-dev-agent
+            #   ⚠ 最初「末尾が -dev」と決めつけて書き、遠隔と常駐が落ちた。
+            #     ★止まったこと自体は正しい（空のまま進まなかった）。
+            case "$MSI_BIN" in
+              remohelppro-dev|remohelppro-dev-*) : ;;
+              *) echo "✗ MSI の名前をアプリ名から取れませんでした（取れた値: '$MSI_BIN'）"; exit 1 ;;
+            esac
+            echo "RL: MSI も試験用の名前にします（$MSI_BIN）"
+          fi
+          # ⚠ 次の工程（MSI 作成）は PowerShell なので、ここの変数は引き継がれない。
+          #   ★GITHUB_ENV に書いて渡す。
+          echo "RL_MSI_BIN=$MSI_BIN" >> "$GITHUB_ENV"
+          if [ "$INNER_EXE" != "$MSI_BIN.exe" ]; then
+            mv ./rustdesk/$INNER_EXE ./rustdesk/$MSI_BIN.exe
+            echo "RL: inner exe name restored for MSI step ($MSI_BIN.exe)"
           fi
           mkdir -p ./SignOutput
           # 🔴 継続用は名前を分ける。同じリリースに並んでも取り違えないため、
@@ -785,7 +902,23 @@ jobs:
             SUFFIX="-keep"
             echo "RL: keep build (no self-delete, no expiry)"
           fi
-          mv ./target/release/rustdesk-portable-packer.exe ./SignOutput/remohelppro-${{ env.VERSION }}-${{ matrix.job.arch }}${SUFFIX}.exe
+          # 🔴 試験用は**名前でも**分ける（2026-10-03 社長のご指示）。
+          #   ⚠ 中身は分かれている（受付も鍵もアプリ名も別）のに、
+          #     ファイル名が本番と同じだと ⚠ **落としたあと手元で見分けられない**。
+          #     同じPCに本番用と試験用を並べて入れる前提なので、取り違えが必ず起きる。
+          #   ⚠ 版の数字は真ん中に置いたまま（-1.4.15- の形）。配布側がこの並びを見ている。
+          # 🔴🔴 試験用は**製品名もファイル名に入れる**（2026-10-06 社長のご指摘で判明）。
+          #   ⚠ 直す前は 3製品とも `remohelppro-<版>-x86_64-dev.exe` で、
+          #     ⚠ **どれが遠隔でどれが常駐か、落としたあと見分けられなかった**。
+          #     本番は配布のときに名前を付け替えるので表に出ていなかっただけ。
+          #   ★アプリ名（remohelppro-support-dev など）をそのまま頭に使う。
+          #     アプリ名とファイル名が必ず一致するので、取り違えようがない。
+          #   ⚠ 版の数字は真ん中に置いたまま（-1.4.15- の形）。配布側がこの並びを見ている。
+          # ⚠ 名前の頭は RL_APP_BASE（試験用の焼き込み工程が決める）。
+          #   本番では空なので remohelppro のまま。★exe/msi/dmg/apk で同じ決め方にする。
+          BASE="${RL_APP_BASE:-remohelppro}"
+          [ -n "${RL_APP_BASE:-}" ] && echo "RL: dev build (test server) — 名前の頭: $BASE"
+          mv ./target/release/rustdesk-portable-packer.exe ./SignOutput/${BASE}-${{ env.VERSION }}-${{ matrix.job.arch }}${SUFFIX}.exe
 
       # remohelppro: 単一「自己展開・ダブルクリック起動」exe を成果物化（MSIビルドより前＝MSI失敗でも取れる）
       - name: Upload single self-extracting exe
@@ -856,10 +989,44 @@ jobs:
               exit 1
             }
           }
-          python preprocess.py --arp --bin-name remohelppro --version ${{ env.VERSION }} -d ../../rustdesk
+          # ⚠ 試験用は app-name も bin-name も変える（UpgradeCode が変わり別製品になる）。
+          #   本番用は今までどおり remohelppro。RL_MSI_BIN は前の工程が入れている。
+          # 🔴🔴 2026-10-07: --product-lower も**必ず**渡す（社長の実機で事故が起きた）。
+          #   ⚠ 渡していなかったため、試験用の MSI も既定の `remohelppro` で
+          #     **独自URL `remohelppro://` を登録し、本番から奪っていた**。
+          #     ＝ 本番の相談員画面で「接続」を押すと試験用のランチャーが動き
+          #       「相談員プログラムが見つかりません」になる（2026-10-07 実機で発生）。
+          #   ⚠ Windows では**1つのURLスキームを持てるアプリは1つだけ**。
+          #     UpgradeCode（別製品）を分けても、URLは共有の入口なので奪い合う。
+          #   ★奪う対象は res/msi/Package/Components/Regs.wxs の5か所:
+          #     HKCR\<ProductLower> ／ …\shell\open\command ／ HKCU\Software\Classes\<ProductLower>
+          #   ★RL_APP_BASE（remohelppro-dev…）を使えば試験用は `remohelppro-dev://` を
+          #     登録し、本番の `remohelppro://` に**触れない**。
+          $plower = $env:RL_APP_BASE
+          if (-not $plower) { $plower = "remohelppro" }
+          Write-Host "RL: MSI の独自URLスキーム: ${plower}://"
+          python preprocess.py --arp --app-name $env:RL_MSI_BIN --bin-name $env:RL_MSI_BIN --product-lower $plower --version ${{ env.VERSION }} -d ../../rustdesk
           nuget restore msi.sln
           msbuild msi.sln -p:Configuration=Release -p:Platform=x64 /p:TargetVersion=Windows10 /p:SuppressIces="ICE30" /p:Cultures=ja-jp
-          mv ./Package/bin/x64/Release/ja-jp/Package.msi ../../SignOutput/remohelppro-${{ env.VERSION }}-${{ matrix.job.arch }}.msi
+          # 🔴 試験用は名前でも分ける（2026-10-03）。⚠ このステップは PowerShell なので
+          #   bash の SUFFIX は引き継がれない。ここで独立に組み立てる。
+          $suffix = ""
+          if ("${{ inputs.keep_mode }}" -eq "true") { $suffix = "-keep" }
+          # 🔴🔴 名前の頭はアプリ名（2026-10-06）。exe 側と同じ形に揃える。
+          #   ⚠ 直す前は 3製品とも `remohelppro-<版>-x64-dev.msi` で、
+          #     ⚠ **どれが遠隔でどれが常駐か見分けられなかった**。
+          #   ⚠ RL_APP_BASE は試験用の焼き込み工程がアプリ名から取って入れている
+          #     （remohelppro-dev / remohelppro-dev-support / remohelppro-dev-agent）。
+          #   ★2026-10-07: exe / dmg / apk と**同じ変数**に揃えた。
+          $base = $env:RL_APP_BASE
+          if (-not $base) { $base = "remohelppro" }
+          if ("${{ inputs.dev_server }}" -eq "true") {
+            if (-not $env:RL_APP_BASE) { Write-Host "RL: RL_APP_BASE が空。MSI を作らない"; exit 1 }
+            Write-Host "RL: dev build (test server) — 名前の頭: $base"
+          }
+          # ⚠ PowerShell は "$suffix.msi" を「$suffix の msi という項目」と読む（空になる）。
+          #   ★必ず ${suffix} と括弧で囲む。囲まないと拡張子の無いファイルができる。
+          mv ./Package/bin/x64/Release/ja-jp/Package.msi "../../SignOutput/${base}-${{ env.VERSION }}-${{ matrix.job.arch }}${suffix}.msi"
           sha256sum ../../SignOutput/remohelppro-*.msi
 
       # remohelppro: MSIが出来ていれば上げる（MSI失敗でもjobは失敗させない＝単一exeは別ステップで取得済み）
@@ -879,7 +1046,8 @@ jobs:
 
       - name: Publish Release
         uses: softprops/action-gh-release@v1
-        if: env.UPLOAD_ARTIFACT == 'true'
+        # 試験版（dev-*）は公開ページに置かず、成果物だけにする（2026-11-17、Mac と同じ扱い）
+        if: env.UPLOAD_ARTIFACT == 'true' && !startsWith(env.TAG_NAME, 'dev-')
         with:
           prerelease: true
           tag_name: ${{ env.TAG_NAME }}
@@ -1032,7 +1200,8 @@ jobs:
 
       - name: Publish Release
         uses: softprops/action-gh-release@v1
-        if: env.UPLOAD_ARTIFACT == 'true'
+        # 試験版（dev-*）は公開ページに置かず、成果物だけにする（2026-11-17、Mac と同じ扱い）
+        if: env.UPLOAD_ARTIFACT == 'true' && !startsWith(env.TAG_NAME, 'dev-')
         with:
           prerelease: true
           tag_name: ${{ env.TAG_NAME }}
@@ -1208,6 +1377,15 @@ jobs:
           grep -qF '4OcCv+gEHKeEQcVYLn9hlO6QJtniOQ3cLuytOUq0BF8=' libs/hbb_common/src/config.rs \
             || { echo "::error::rebrand failed: 公開鍵が焼き込まれていません"; exit 1; }
 
+      # 🔴🔴 2026-10-07: 試験用の焼き込み（社長のご指示「win、mac、アンドロイド、全部」）。
+      #   ⚠ これが無かったため、Mac / Android は dev_server: true を渡しても
+      #     **何のエラーも出さずに本番向きのアプリを作っていた**（2026-10-07 に実際に起きた）。
+      #   ⚠ 置く場所は「社名化・製品ごとの書き換えが全部終わったあと」。
+      #     APP_NAME の末尾に -dev を差し込むので、順序を違えると名前が壊れる。
+      #   ⚠ 本番（dev_server 未指定）では丸ごと飛ばされる。
+      - name: 試験用サーバー向けに焼き込む（dev only）
+        if: ${{ inputs.dev_server }}
+        uses: ./.github/actions/dev-bake
       - name: Import the codesign cert
         if: env.MACOS_P12_BASE64 != null
         uses: apple-actions/import-codesign-certs@v1
@@ -1344,9 +1522,43 @@ jobs:
           #   🔴 お客様の Mac に本家 RustDesk が入っていると**識別子が衝突**し、
           #     画面収録などの許可が混ざる・どちらが起動するか定まらない、といった
           #     追いにくい不具合になる。当社の識別子に変える。
-          sed -i -e 's/com\.carriez\.rustdesk/jp.remohelppro.desktop/g' flutter/macos/Runner.xcodeproj/project.pbxproj
+          # 🔴🔴 相談員版は**別の識別子**にする（2026-11-13 社長の Mac で発生）。
+          #   ⚠ お客様版と相談員版が同じ jp.remohelppro.desktop・同じ呼び出し名だった。
+          #     相談員の画面から「接続」を押すと、macOS が**お客様版を呼び出し**、
+          #     「接続コードを入力」の画面が出ていた（入力は求めていないのに出るだけ）。
+          #   ★ 相談員版 = jp.remohelppro.operator（Android と同じ名前）。
+          #     お客様版は今までどおり（画面収録の許可を取り直させないため）。
+          if [ "${{ inputs.support_show_window }}" = "true" ]; then
+            RL_MAC_BUNDLE_ID="jp.remohelppro.desktop"
+          else
+            RL_MAC_BUNDLE_ID="jp.remohelppro.operator"
+          fi
+          echo "RL: Mac bundle identifier = ${RL_MAC_BUNDLE_ID}"
+          sed -i -e "s/com\.carriez\.rustdesk/${RL_MAC_BUNDLE_ID}/g" flutter/macos/Runner.xcodeproj/project.pbxproj
           echo "--- bundle identifier after patch ---"
           grep -n 'PRODUCT_BUNDLE_IDENTIFIER' flutter/macos/Runner.xcodeproj/project.pbxproj | head -5
+          # 🔴🔴 版の数字を焼き込む（2026-10-01 社長の実機で判明）。
+          #
+          #   ⚠ この工程は **Windows のジョブにしか無かった**。
+          #     Mac は flutter/pubspec.yaml の「1.4.9」のまま固定で出ており、
+          #     実際は 1.4.25 の端末も「1.4.9」と名乗っていた。
+          #     ＝ サポートで「どの版をお使いですか」が**成り立たない**。
+          #     ＝ 更新の道具も、入れ替わったことを版で確かめられない。
+          #   ⚠ 2026-08-06 に Windows、08-12 に Android を直したときの**取りこぼし**。
+          #     （記録: ★OSごとの出し忘れ）
+          #   ⚠ 版の形は x.y.z+n。ビルド番号(+n)は残す。
+          #   ★焼き込めなければ**中止する**（版が嘘のまま配らない）。
+          #   ⚠ macOS の sed は GNU とは別物（-i の書き方が違う）。awk で1行だけ置く。
+          RL_BUILDNO=$(grep -m1 '^version:' flutter/pubspec.yaml | sed 's/.*+//' | tr -d ' ')
+          test -n "$RL_BUILDNO" || { echo "RL: pubspec のビルド番号を読めませんでした"; exit 1; }
+          awk -v v="version: ${VERSION}+${RL_BUILDNO}" '
+            BEGIN { done = 0 }
+            /^version:/ && !done { print v; done = 1; next }
+            { print }' flutter/pubspec.yaml > flutter/pubspec.yaml.new
+          mv flutter/pubspec.yaml.new flutter/pubspec.yaml
+          echo "--- pubspec.yaml version ---"; grep -m1 '^version:' flutter/pubspec.yaml
+          grep -q "^version: ${VERSION}+" flutter/pubspec.yaml || {
+            echo "RL: pubspec の版を焼き込めませんでした。中止します"; exit 1; }
           # 🔴🔴 Mac の顧客版が、ずっと相談員向けのフル画面のままだった
           #   （2026-08-04 検証で確定。2026-07-29 に直したつもりが効いていなかった）。
           #
@@ -1411,8 +1623,17 @@ jobs:
             mv "$REL/RustDesk.app" "$REL/REMOHELP PRO.app"
           fi
           PLIST="$REL/REMOHELP PRO.app/Contents/Info.plist"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleName REMOHELP PRO" "$PLIST"             || /usr/libexec/PlistBuddy -c "Add :CFBundleName string REMOHELP PRO" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName REMOHELP PRO" "$PLIST"             || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string REMOHELP PRO" "$PLIST"
+          # 🔴🔴 2026-10-08: 試験用は表示名に [試験用] を付ける（社長のご指示
+          #   「開発機アプリを全て調べて全部に dev いれて」）。
+          #   ⚠ 付けないと Mac の一覧・Dock で**本番と見分けがつかない**。
+          #   ⚠ RL_APP_LABEL_PREFIX は試験用の焼き込み（dev-bake）が入れる。
+          #     本番では空なので、⚠ **今までどおり「REMOHELP PRO」**になる。
+          #   ⚠ バンドルのフォルダ名（.app）は変えない。変えると署名・公証や
+          #     ランチャーの探し方に影響する。変えるのは**表示名だけ**。
+          LABEL="${RL_APP_LABEL_PREFIX:-}REMOHELP PRO"
+          echo "RL: Mac の表示名: $LABEL"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleName $LABEL" "$PLIST"             || /usr/libexec/PlistBuddy -c "Add :CFBundleName string $LABEL" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $LABEL" "$PLIST"             || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string $LABEL" "$PLIST"
           echo "--- Info.plist after rename ---"
           /usr/libexec/PlistBuddy -c "Print :CFBundleName" "$PLIST"
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$PLIST"
@@ -1422,11 +1643,31 @@ jobs:
           #     他社の RustDesk が入っていれば**そちらが別会社のサーバーへ繋ぎに行く**。
           #     Windows で実際に起きて直した不具合と同じもの。
           #   ★焼き込めていなければ、黙って出さずに**止める**。
+          # 🔴🔴 お客様版は remohelppro:// を**受けない**（2026-11-13）。
+          #   ⚠ 相談員の Mac に両方あると、相談員の「接続」でお客様版が起動し、
+          #     コード入力の画面が出ていた。お客様版は Mac で呼び出し名を使わない
+          #     （お客様はアプリを開いてコードを入れる。呼び出し名を使うのは Android だけ）。
+          if [ "${{ inputs.support_show_window }}" = "true" ]; then
+            /usr/libexec/PlistBuddy -c "Delete :CFBundleURLTypes" "$PLIST" || true
+            if /usr/libexec/PlistBuddy -c "Print :CFBundleURLTypes" "$PLIST" >/dev/null 2>&1; then
+              echo "::error::お客様版から呼び出し名を外せませんでした。中止します"; exit 1
+            fi
+            echo "RL: customer build: URL scheme removed"
+            /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$PLIST"
+          else
+            # 相談員版：表示名で見分けられるようにする。
+            OPLABEL="${RL_APP_LABEL_PREFIX:-}REMOHELP PRO 相談員"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $OPLABEL" "$PLIST"
+            ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$PLIST")
+            if [ "$ID" != "jp.remohelppro.operator" ]; then
+              echo "::error::相談員版の識別子が jp.remohelppro.operator ではありません（${ID}）。中止します"; exit 1
+            fi
           SCHEME=$(/usr/libexec/PlistBuddy -c "Print :CFBundleURLTypes:0:CFBundleURLSchemes:0" "$PLIST" 2>/dev/null || echo "")
           echo "CFBundleURLSchemes:0 = ${SCHEME}"
           if [ "$SCHEME" != "remohelppro" ]; then
             echo "::error::URLスキームが remohelppro ではありません（${SCHEME}）。中止します"
             exit 1
+          fi
           fi
           ls -la "$REL"
 
@@ -1490,14 +1731,29 @@ jobs:
       - name: Rename rustdesk
         if: env.UPLOAD_ARTIFACT == 'true'
         run: |
+          # ⚠ 名前の頭は RL_APP_BASE（試験用の焼き込み工程が決める。本番では空）。
+          #   ★2026-10-07: exe / msi / apk と同じ決め方に揃えた。
+          #   ⚠ 揃える前は dmg も `remohelppro-` 固定で、
+          #     試験用の Mac 版が本番と同じ名前になるところだった。
+          BASE="${RL_APP_BASE:-remohelppro}"
           SIGNED="remohelppro-${{ env.VERSION }}.dmg"
           if [ -f "$SIGNED" ]; then
-              mv "$SIGNED" "remohelppro-${{ env.VERSION }}-${{ matrix.job.arch }}.dmg"
+              mv "$SIGNED" "${BASE}-${{ env.VERSION }}-${{ matrix.job.arch }}.dmg"
           fi
           ls -la *.dmg
 
+      # 🔴 試験版（dev-*）は公開ページに置かない。成果物（Actions の artifact）だけにする（2026-11-13 社長のご指示）。
+      #   ⚠ この repo は公開。公開ページに置くと誰でも取れてしまう。
+      - name: Upload DMG as artifact (試験版)
+        if: env.UPLOAD_ARTIFACT == 'true' && startsWith(env.TAG_NAME, 'dev-')
+        uses: actions/upload-artifact@master
+        with:
+          name: ${{ env.TAG_NAME }}-${{ matrix.job.arch }}-dmg
+          path: remohelppro*-${{ matrix.job.arch }}.dmg
+          if-no-files-found: error
+
       - name: Publish DMG package
-        if: env.UPLOAD_ARTIFACT == 'true'
+        if: env.UPLOAD_ARTIFACT == 'true' && !startsWith(env.TAG_NAME, 'dev-')
         uses: softprops/action-gh-release@v1
         with:
           prerelease: true
@@ -1657,6 +1913,15 @@ jobs:
             && { echo "::error::rebrand failed: 公開サーバー rs-ny.rustdesk.com が残っています"; exit 1; }
           echo "rebrand OK"
 
+      # 🔴🔴 2026-10-07: 試験用の焼き込み（社長のご指示「win、mac、アンドロイド、全部」）。
+      #   ⚠ これが無かったため、Mac / Android は dev_server: true を渡しても
+      #     **何のエラーも出さずに本番向きのアプリを作っていた**（2026-10-07 に実際に起きた）。
+      #   ⚠ 置く場所は「社名化・製品ごとの書き換えが全部終わったあと」。
+      #     APP_NAME の末尾に -dev を差し込むので、順序を違えると名前が壊れる。
+      #   ⚠ 本番（dev_server 未指定）では丸ごと飛ばされる。
+      - name: 試験用サーバー向けに焼き込む（dev only）
+        if: ${{ inputs.dev_server }}
+        uses: ./.github/actions/dev-bake
       - name: Install flutter
         uses: subosito/flutter-action@v2
         with:
@@ -1807,7 +2072,7 @@ jobs:
               # build flutter
               pushd flutter
               RL_LEGACY_PACKAGING=true flutter build apk ${RL_DART_DEFINES} "--${{ matrix.job.reltype }}" --target-platform android-arm64 --split-per-abi
-              mv build/app/outputs/flutter-apk/app-arm64-v8a-${{ matrix.job.reltype }}.apk ../remohelppro-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.apk
+              mv build/app/outputs/flutter-apk/app-arm64-v8a-${{ matrix.job.reltype }}.apk ../${RL_APP_BASE:-remohelppro}-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.apk
             ;;
             armv7-linux-androideabi)
               mkdir -p ./flutter/android/app/src/main/jniLibs/armeabi-v7a
@@ -1816,7 +2081,7 @@ jobs:
               # build flutter
               pushd flutter
               RL_LEGACY_PACKAGING=true flutter build apk ${RL_DART_DEFINES} "--${{ matrix.job.reltype }}" --target-platform android-arm --split-per-abi
-              mv build/app/outputs/flutter-apk/app-armeabi-v7a-${{ matrix.job.reltype }}.apk ../remohelppro-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.apk
+              mv build/app/outputs/flutter-apk/app-armeabi-v7a-${{ matrix.job.reltype }}.apk ../${RL_APP_BASE:-remohelppro}-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.apk
             ;;
             x86_64-linux-android)
               mkdir -p ./flutter/android/app/src/main/jniLibs/x86_64
@@ -1825,7 +2090,7 @@ jobs:
               # build flutter
               pushd flutter
               RL_LEGACY_PACKAGING=true flutter build apk ${RL_DART_DEFINES} "--${{ matrix.job.reltype }}" --target-platform android-x64 --split-per-abi
-              mv build/app/outputs/flutter-apk/app-x86_64-${{ matrix.job.reltype }}.apk ../remohelppro-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.apk
+              mv build/app/outputs/flutter-apk/app-x86_64-${{ matrix.job.reltype }}.apk ../${RL_APP_BASE:-remohelppro}-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.apk
             ;;
             i686-linux-android)
               mkdir -p ./flutter/android/app/src/main/jniLibs/x86
@@ -1834,12 +2099,12 @@ jobs:
               # build flutter
               pushd flutter
               RL_LEGACY_PACKAGING=true flutter build apk ${RL_DART_DEFINES} "--${{ matrix.job.reltype }}" --target-platform android-x86 --split-per-abi
-              mv build/app/outputs/flutter-apk/app-x86-${{ matrix.job.reltype }}.apk ../remohelppro-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.apk
+              mv build/app/outputs/flutter-apk/app-x86-${{ matrix.job.reltype }}.apk ../${RL_APP_BASE:-remohelppro}-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.apk
             ;;
           esac
           popd
           mkdir -p signed-apk; pushd signed-apk
-          mv ../remohelppro-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.apk .
+          mv ../${RL_APP_BASE:-remohelppro}-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.apk .
 
       # https://github.com/r0adkll/sign-android-release/issues/84#issuecomment-1889636075
       - name: Setup sign tool version variable
