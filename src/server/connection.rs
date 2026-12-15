@@ -2501,9 +2501,13 @@ impl Connection {
                 {
                     log::warn!("ipc to connection manager exit: {}", err);
                     // https://github.com/rustdesk/rustdesk-server-pro/discussions/382#discussioncomment-10525725, cm may start failed
+                    // 🔴 窓が来なくても切らない（2026-12-15）。画面と操作はそのまま使える。
+                    //   ⚠ ここで CmErr を送ると「connection manager error」で切れ、
+                    //     相談員側が約35秒ごとに繋ぎ直すくり返しになっていた（QTMVYY・YQ250H）。
                     #[cfg(windows)]
                     if !crate::platform::is_prelogin()
                         && !err.to_string().contains(crate::platform::EXPLORER_EXE)
+                        && !err.to_string().contains("Failed to connect to connection manager")
                         && !crate::hbbs_http::sync::is_pro()
                     {
                         allow_err!(tx_from_cm_clone.send(Data::CmErr(err.to_string())));
@@ -5730,6 +5734,43 @@ pub fn remove_pending_switch_sides_uuid(id: &str, uuid: &uuid::Uuid) -> bool {
 // IPC bootstrap summary:
 // - Resolve target CM socket (headless/non-headless, optional UID-scoped path on Linux).
 // - Start CM when missing, then bridge bidirectional messages between this task and CM IPC.
+/// 🔴 接続の窓（cm）が立ち上がらないときの理由を、お客様PCの記録ファイルへ1行足す（2026-12-15）。
+///   ⚠ 書く先は Flutter 側（remohelppro_trace.dart）と同じ rl-trace.log。
+///     role が "cm" で始まる行は main が拾ってサーバーへ送る。
+///   ⚠ pid は負の数にする。main と同じプロセスで動くとき、自分の行として捨てられないため。
+///   ⚠ 失敗しても何もしない（記録のせいで接続を止めない）。
+#[allow(dead_code)]
+fn rl_srv_trace(ev: &str, d: Value) {
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        let base = match std::env::var("LOCALAPPDATA") {
+            Ok(b) => b,
+            Err(_) => return,
+        };
+        let dir = std::path::Path::new(&base).join("REMOHELP PRO").join("trace");
+        let _ = std::fs::create_dir_all(&dir);
+        let rec = json!({
+            "t": chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%.6f").to_string(),
+            "ev": ev,
+            "pid": -(std::process::id() as i64),
+            "role": "cm-srv",
+            "d": d,
+        });
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("rl-trace.log"))
+        {
+            let _ = writeln!(f, "{}", rec);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (ev, d);
+    }
+}
+
 async fn start_ipc(
     mut rx_to_cm: mpsc::UnboundedReceiver<ipc::Data>,
     tx_from_cm: mpsc::UnboundedSender<ipc::Data>,
@@ -5822,7 +5863,17 @@ async fn start_ipc(
                 stream = Some(s);
             }
         }
-        if stream.is_none() {
+        // 🔴 接続の窓が一度も立ち上がらないお客様PCがある（2026-12-10 QTMVYY・12-15 YQ250H）。
+        //   ⚠ 画面は映るのに、30秒待って窓が来ないと切っていた → 約35秒ごとに切断と再接続。
+        //   ★ 窓の立ち上げを最大3回やり直す。それでも来なければ、接続は切らずに続ける
+        //     （try_start_cm_ipc 側で CmErr を送らない）。理由は記録に残す。
+        for cm_round in 0..3u32 {
+            if stream.is_some() {
+                break;
+            }
+            if cm_round > 0 {
+                rl_srv_trace("cm_retry", json!({ "round": cm_round }));
+            }
             let run_done;
             if crate::platform::is_root() {
                 let mut res = Ok(None);
@@ -5856,10 +5907,19 @@ async fn start_ipc(
             }
             if !run_done {
                 log::debug!("Start cm");
-                super::CHILD_PROCESS
-                    .lock()
-                    .unwrap()
-                    .push(crate::run_me(args)?);
+                match crate::run_me(args.clone()) {
+                    Ok(child) => super::CHILD_PROCESS.lock().unwrap().push(child),
+                    Err(e) => {
+                        // ⚠ 起動そのものに失敗（ウイルス対策が止めた等）。理由を残して次の回へ。
+                        log::error!("Failed to run cm: {e:?}");
+                        rl_srv_trace(
+                            "cm_spawn_failed",
+                            json!({ "round": cm_round, "err": e.to_string() }),
+                        );
+                        sleep(2.).await;
+                        continue;
+                    }
+                }
             }
             // 🔴 接続の窓の立ち上がりを 6 秒しか待っていなかった（2026-11-13 本番で約70回切断）。
             //   ⚠ お客様のPCが重い・ウイルス対策が検査中だと、窓の起動に6秒以上かかる。
@@ -5882,9 +5942,13 @@ async fn start_ipc(
                     break;
                 }
             }
+            if stream.is_none() {
+                rl_srv_trace("cm_wait_timeout", json!({ "round": cm_round }));
+            }
         }
     }
     if stream.is_none() {
+        rl_srv_trace("cm_unavailable_keep_conn", json!({}));
         bail!("Failed to connect to connection manager");
     }
 
