@@ -686,6 +686,15 @@ impl Client {
             if connect_timeout < MIN {
                 connect_timeout = MIN;
             }
+            // 🔴 REMOHELP PRO（2026-12-15・開発機で確認済み：初回の切替 19秒→5〜6秒）「まず直接、だめなら中継」。
+            //   中継先があるのに、初めての相手で直接の道を最大 18 秒（CONNECT_TIMEOUT）待っていた。
+            //   開発機の試験：直接がふさがれた回線で、中継へ切り替わるまで約 19 秒お客様を待たせた。
+            //   直接でつながる相手は 1 秒以内に済む（このPC⇔水戸PC 往復 48ms）。
+            //   ⚠ 中継先が無いとき（relay_server が空）は上限を付けない。あきらめると後が無いため。
+            const DIRECT_CAP_WITH_RELAY: u64 = 4000;
+            if !relay_server.is_empty() && connect_timeout > DIRECT_CAP_WITH_RELAY {
+                connect_timeout = DIRECT_CAP_WITH_RELAY;
+            }
         }
         log::info!("peer address: {}, timeout: {}", peer, connect_timeout);
         let start = std::time::Instant::now();
