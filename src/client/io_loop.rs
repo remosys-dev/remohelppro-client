@@ -53,6 +53,9 @@ use std::{
     },
 };
 
+/// 受信が途絶えてから「切れた」とみなすまで（相手は1秒ごとに合図を送る）。
+const RL_NO_DATA_RECONNECT: Duration = Duration::from_secs(10);
+
 pub struct Remote<T: InvokeUiSession> {
     handler: Session<T>,
     audio_sender: MediaSender,
@@ -303,6 +306,16 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         _ = status_timer.tick() => {
+                            // 🔴 10秒なにも届かなければ「道が切れた」とみなす（2026-12-15 試験）。
+                            //   相手は1秒ごとに遅延の測定を送ってくるので、10秒の無音は異常。
+                            //   ⚠ 元は30秒ごとの見回りで、切れてから気づくまで最大60秒かかった
+                            //     （水戸で10秒の瞬断 → 中継の切断は35秒後だった）。
+                            //   いつもの「Timeout」と同じ形で渡し、自動つなぎ直しに乗せる。
+                            if received && last_recv_time.elapsed() >= RL_NO_DATA_RECONNECT {
+                                log::warn!("no data for {:?}, treat as connection lost", last_recv_time.elapsed());
+                                self.handler.msgbox("error", "Connection Error", "Timeout", "");
+                                break;
+                            }
                             let elapsed = fps_instant.elapsed().as_millis();
                             if elapsed < 1000 {
                                 continue;
