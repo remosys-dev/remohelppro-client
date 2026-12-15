@@ -958,6 +958,16 @@ async fn direct_server(server: ServerPtr) {
             if let Ok(Ok((stream, addr))) = hbb_common::timeout(1000, l.accept()).await {
                 stream.set_nodelay(true).ok();
                 log::info!("direct access from {}", addr);
+                // 🔴 REMOHELP PRO（2026-12-15・開発機で試験中）Tailscale の道。
+                //   IP で直接受ける口（21118）は全部の網に開くため、会社の LAN の誰でも叩けてしまう。
+                //   Tailscale の番号（100.64.0.0/10）からだけ受ける。
+                //   ⚠ 既定で「Tailscale だけ」（安全側）。LAN からも受けたいときだけ
+                //     direct-tailnet-only を N にする（option2bool は使わない：未設定の扱いを取り違えないため）。
+                if Config::get_option("direct-tailnet-only") != "N" && !is_tailnet_addr(&addr)
+                {
+                    log::warn!("direct access refused (not tailnet): {}", addr);
+                    continue;
+                }
                 let local_addr = stream
                     .local_addr()
                     .unwrap_or(Config::get_any_listen_addr(true));
@@ -979,6 +989,24 @@ async fn direct_server(server: ServerPtr) {
             }
         } else {
             sleep(1.).await;
+        }
+    }
+}
+
+/// Tailscale の番号（CGNAT 100.64.0.0/10・IPv6 は fd7a:115c:a1e0::/48）か
+fn is_tailnet_addr(addr: &std::net::SocketAddr) -> bool {
+    match addr.ip() {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            o[0] == 100 && (o[1] & 0xC0) == 64
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                let o = v4.octets();
+                return o[0] == 100 && (o[1] & 0xC0) == 64;
+            }
+            let s = v6.segments();
+            s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
         }
     }
 }
