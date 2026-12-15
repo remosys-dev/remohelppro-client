@@ -58,7 +58,7 @@ runs:
           echo "--- ランチャー ---"; grep -n 'remohelppro[.]jp' libs/launcher/src/main.rs | head -4
           # ⚠ お客様用の起動部品（portable）も「起動した」の知らせ先を持つ（2026-11-18）。
           sedi "s|\"svr[.]remohelppro[.]jp\"|\"dev.remohelppro.jp\"|g" libs/portable/src/main.rs
-          echo "--- 起動部品 ---"; grep -n 'RL_LAUNCH_PING_HOST: &str' libs/portable/src/main.rs | head -2
+          echo "--- 起動部品 ---"; grep -n 'RL_LAUNCH_PING_HOST: &str' libs/portable/src/main.rs | head -2 || echo '（この版の起動部品には知らせ先が無い）'
           echo "--- Dart 側の行き先 ---"; grep -n 'kRlApiBase\|kRlApiHost' "$DART_EP"
           echo "--- 穴あけ(STUN) ---"; grep -n 'STUNS_V4\|DEFAULT_ICE_SERVERS' libs/hbb_common/src/webrtc.rs src/common.rs | head -4
 
